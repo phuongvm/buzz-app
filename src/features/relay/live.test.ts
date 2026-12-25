@@ -4881,6 +4881,70 @@ it("presence holds its receipt without delaying ordinary setup and shares correl
   h.owner.dispose();
 });
 
+it.each([
+  ["rate-limited: too many concurrent requests", 6000],
+  ["rate-limited: too many requests; retry in 12s", 13000],
+  ["rate-limited: quota exceeded; retry in 86400s", 86401000],
+  ["rate-limited: quota exceeded; retry in 100000s", 86401000],
+  ["rate-limited: quota exceeded; retry in 9007199254740992s", 86401000],
+])(
+  "presence refusal %s pauses shared admission for %ims",
+  async (reason, pauseMs) => {
+    vi.useFakeTimers();
+    const admission = createLiveAdmission();
+    const h = setup([], admission);
+    try {
+      await h.first.auth();
+      for (const [, id] of h.first.requests())
+        await h.first.receive(["EOSE", id]);
+      const result = h.owner.publishPresence?.(
+        "online",
+        new AbortController().signal,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const event = h.first.sent.find(([kind]) => kind === "EVENT")?.[1] as {
+        id: string;
+      };
+      assert.exists(event);
+      await h.first.receive(["OK", event.id, false, reason]);
+      expect(await result).toBe(false);
+      expect(
+        await h.owner.publishPresence?.("away", new AbortController().signal),
+      ).toEqual({ retryAfterMs: pauseMs });
+      if (pauseMs < LIVE_RECOVERY_INTERVAL) {
+        const count = h.first.requests().length;
+        h.owner.update(["next"]);
+        await vi.advanceTimersByTimeAsync(pauseMs - 1);
+        expect(h.first.requests()).toHaveLength(count);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.first.requests()).toHaveLength(count + 1);
+        const retry = h.owner.publishPresence?.(
+          "away",
+          new AbortController().signal,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        const sent = h.first.sent
+          .filter(([kind]) => kind === "EVENT")
+          .at(-1)?.[1] as { id: string; content: string };
+        expect(sent.content).toBe("away");
+        await h.first.receive(["OK", sent.id, true, ""]);
+        expect(await retry).toBe(true);
+      } else {
+        expect(admission.delay()).toBe(pauseMs);
+      }
+    } finally {
+      h.owner.dispose();
+    }
+    if (pauseMs >= LIVE_RECOVERY_INTERVAL) {
+      vi.advanceTimersByTime(pauseMs - 1);
+      expect(admission.delay()).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(admission.delay()).toBe(0);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
 it.each(["reconnect", "cooldown"])(
   "an outstanding presence signer respects %s",
   async (mode) => {

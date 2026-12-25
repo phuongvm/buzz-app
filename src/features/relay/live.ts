@@ -2132,15 +2132,8 @@ export function subscribeRelayTraffic(
             typeof data[3] === "string" &&
             data[3].startsWith("rate-limited:")
           ) {
-            const hint = /^rate-limited: quota exceeded; retry in (\d+)s$/.exec(
-              data[3],
-            );
-            const seconds = hint ? Number(hint[1]) : 86400;
-            admission.pause(
-              Number.isSafeInteger(seconds) && seconds <= 86400
-                ? seconds
-                : 86400,
-            );
+            const hint = /retry in (\d+)s$/.exec(data[3]);
+            admission.pause(hint ? Math.min(Number(hint[1]), 86400) : 5);
           }
           presenceReceipt?.finish(data[2] === true);
           return;
